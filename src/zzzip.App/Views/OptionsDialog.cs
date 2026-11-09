@@ -18,6 +18,7 @@ public sealed class OptionsDialog : Window
 {
     private readonly CheckBox _installMenu = new() { Content = "集成到资源管理器右键菜单", Margin = new Thickness(0, 4, 0, 0) };
     private readonly CheckBox _cascadeMenu = new() { Content = "层叠右键关联菜单（普通文件与压缩包各只保留一个入口项）", Margin = new Thickness(20, 4, 0, 0) };
+    private readonly Button _menuItems = new() { Content = "菜单项设置…", Width = 110, Height = 26, Margin = new Thickness(20, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
     private readonly ComboBox _defaultFormat = new() { Width = 140, Margin = new Thickness(8, 4, 8, 4) };
     private readonly StackPanel _formatList = new();
     private readonly TextBlock _status = new()
@@ -31,6 +32,9 @@ public sealed class OptionsDialog : Window
     private readonly List<(CheckBox Box, string[] Extensions)> _formatChecks = [];
 
     private readonly string _exePath = Environment.ProcessPath ?? "zzzip.exe";
+
+    /// <summary>右键菜单项的显隐/顺序/分组设置；「菜单项设置…」里编辑，确定后随注册一起生效。</summary>
+    private MenuSettings _menuSettings = MenuSettings.Load();
 
     public OptionsDialog()
     {
@@ -55,8 +59,11 @@ public sealed class OptionsDialog : Window
         root.Children.Add(_installMenu);
         root.Children.Add(_cascadeMenu);
         _cascadeMenu.IsEnabled = _installMenu.IsChecked == true;
-        _installMenu.Checked += (_, _) => _cascadeMenu.IsEnabled = true;
-        _installMenu.Unchecked += (_, _) => _cascadeMenu.IsEnabled = false;
+        _installMenu.Checked += (_, _) => { _cascadeMenu.IsEnabled = true; _menuItems.IsEnabled = true; };
+        _installMenu.Unchecked += (_, _) => { _cascadeMenu.IsEnabled = false; _menuItems.IsEnabled = false; };
+        root.Children.Add(_menuItems);
+        _menuItems.IsEnabled = _installMenu.IsChecked == true;
+        _menuItems.Click += (_, _) => EditMenuItems();
         root.Children.Add(new TextBlock
         {
             Text = "在文件、文件夹上点右键即可压缩 / 解压，选项与 360zip 一致。",
@@ -170,9 +177,14 @@ public sealed class OptionsDialog : Window
         var installed = ContextMenuRegistrar.IsInstalled;
         _installMenu.IsChecked = installed;
         _cascadeMenu.IsEnabled = installed;
+        _menuItems.IsEnabled = installed;
 
         var registrar = new ContextMenuRegistrar(_exePath);
         _cascadeMenu.IsChecked = registrar.LoadOptions();
+
+        // 菜单项设置：出厂默认 + 用户改过的部分（缺项自动回落，升级后新增的项会自动出现）
+        _menuSettings = MenuSettings.Load();
+        _menuSettings.Cascade = _cascadeMenu.IsChecked == true;
 
         // 勾选框回填当前实际关联状态：该格式的全部扩展名都已关联才算勾上
         var checkedCount = 0;
@@ -193,6 +205,17 @@ public sealed class OptionsDialog : Window
             : $"已勾选 {n} 个格式，确定后将把对应扩展名关联到 zzzip。";
     }
 
+    /// <summary>打开「菜单项设置」编辑器：显隐、文字、顺序、置顶/置底、单独分组。</summary>
+    private void EditMenuItems()
+    {
+        _menuSettings.Cascade = _cascadeMenu.IsChecked == true;
+        var dialog = new ContextMenuItemsDialog(_menuSettings) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+
+        _menuSettings = dialog.Settings;
+        if (_menuSettings.Cascade) _cascadeMenu.IsChecked = true;
+    }
+
     // ---------------------------------------------------------------- 应用
 
     private void Apply()
@@ -202,7 +225,9 @@ public sealed class OptionsDialog : Window
         {
             if (_installMenu.IsChecked == true)
             {
-                new ContextMenuRegistrar(_exePath).Register(_cascadeMenu.IsChecked == true);
+                var settings = _menuSettings.Clone();
+                settings.Cascade = _cascadeMenu.IsChecked == true;
+                new ContextMenuRegistrar(_exePath).Register(settings);
                 menuResult = "右键菜单已更新" + (_cascadeMenu.IsChecked == true ? "（层叠模式）。" : "。");
             }
             else

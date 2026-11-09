@@ -37,8 +37,8 @@ public sealed class ContextMenuRegistrar
         public const string ExtractTo = "to";           // 解压到指定文件夹…
     }
 
-    /// <summary>一个右键菜单项：Verb 是命令行动作，KeyName 是注册表子键名，Label 是菜单文字。</summary>
-    public sealed record MenuItem(string Verb, string KeyName, string Label);
+    /// <summary>一个右键菜单项：Verb 是命令行动作，KeyPart 是键名里不随顺序变化的稳定片段，Label 是菜单文字。</summary>
+    public sealed record MenuItem(string Verb, string KeyPart, string Label);
 
     private const string ClassesRoot = @"Software\Classes";
     private const string OptionsKey = @"Software\zzzip";
@@ -68,101 +68,203 @@ public sealed class ContextMenuRegistrar
     }
 
     // ---------------------------------------------------------------- 菜单文案（与 360 一致）
+    //
+    // 菜单项的定义（文字、默认顺序、显隐、落位）统一由 MenuSettings 提供，
+    // 下面这些方法只是把它折算成"菜单项"列表的便捷入口，供界面与测试使用。
 
-    /// <summary>
-    /// 普通文件/文件夹的菜单项（文字与顺序对齐 360 的「其他压缩命令」结构）。
-    /// 注：静态 verb 的菜单文字无法插入实际文件名（那需要 COM IContextMenu 动态生成），
-    /// 因此这里用等义的固定文案，核心动作与 360 一一对应。
-    /// </summary>
-    public static IReadOnlyList<MenuItem> FileMenuItems(bool cascade) => cascade
-        ? [new(Verbs.AddToArchive, KeyPrefix + Verbs.AddToArchive, "添加到压缩文件…")]
-        :
-        [
-            new(Verbs.AddToArchive, KeyPrefix + Verbs.AddToArchive, "添加到压缩文件…"),
-            new(Verbs.QuickZip,     KeyPrefix + Verbs.QuickZip,     "添加到 ZIP 压缩包"),
-            new("",                 KeyPrefix + "more",             "其他压缩命令"),
-        ];
+    public static IReadOnlyList<MenuItem> FileMenuItems(bool cascade) =>
+        Project(MenuSettings.CreateDefault().File, cascade);
 
     /// <summary>「其他压缩命令」级联里的子项（对应 360 的 其他压缩命令 ▸）。</summary>
     public static IReadOnlyList<MenuItem> MoreFileMenuItems() =>
-    [
-        new(Verbs.HighRatio7z,    KeyPrefix + Verbs.HighRatio7z,    "添加到高压缩比 7Z 压缩包"),
-        new(Verbs.EachSeparately, KeyPrefix + Verbs.EachSeparately, "压缩每个文件到单独的压缩包中"),
-        new(Verbs.ZipAndMail,     KeyPrefix + Verbs.ZipAndMail,     "添加到 ZIP 压缩包并邮件"),
-    ];
+        Project(MenuSettings.CreateDefault().More, cascade: false);
 
     /// <summary>压缩包右键菜单项（顺序与文字对齐 360，第一项为默认项）。</summary>
-    public static IReadOnlyList<MenuItem> ArchiveMenuItems(bool cascade) => cascade
-        ? [new(Verbs.ExtractToOwn, KeyPrefix + Verbs.ExtractToOwn, "解压到同名文件夹")]
-        :
-        [
-            new(Verbs.ExtractToOwn, KeyPrefix + Verbs.ExtractToOwn, "解压到同名文件夹"),
-            new(Verbs.ExtractHere,  KeyPrefix + Verbs.ExtractHere,  "解压到当前文件夹"),
-            new(Verbs.ExtractTo,    KeyPrefix + Verbs.ExtractTo,    "解压到指定文件夹…"),
-        ];
+    public static IReadOnlyList<MenuItem> ArchiveMenuItems(bool cascade) =>
+        Project(MenuSettings.CreateDefault().Archive, cascade);
+
+    /// <summary>把一段设置折算成菜单项列表；层叠模式下只剩第一个可见项。</summary>
+    private static IReadOnlyList<MenuItem> Project(MenuSectionSettings section, bool cascade)
+    {
+        var items = cascade ? section.VisibleItems.Take(1) : section.VisibleItems;
+        return items.Select(i => new MenuItem(i.Verb, i.KeyPart, i.Label)).ToList();
+    }
 
     // ---------------------------------------------------------------- 注册
 
-    /// <summary>写入右键菜单并刷新资源管理器缓存。返回已注册的处理器名。</summary>
+    /// <summary>「单独分组」用的子菜单承载类（把一段项目收进一个自己的子菜单时用）。</summary>
+    private const string FileSectionClass = "zzzip.menu.file";
+    private const string ArchiveSectionClass = "zzzip.menu.archive";
+
+    private const string FileSectionLabel = "zzzip";
+    private const string ArchiveSectionLabel = "zzzip 解压";
+
+    /// <summary>
+    /// 压缩包菜单的第二个挂载点：<c>SystemFileAssociations\.&lt;ext&gt;</c>。
+    /// 见 <see cref="RegisterArchiveVerbs"/> 里对两种挂载点的说明。
+    /// </summary>
+    private static string SystemFileAssociationClass(string ext) => $@"SystemFileAssociations\.{ext}";
+
+    /// <summary>
+    /// verb 子键名，形如 <c>zzzip.01.add</c>。
+    ///
+    /// 【为什么带两位序号】资源管理器对静态 verb 按**子键名的字典序**排列（实测：改菜单文字
+    /// 不影响顺序，子键名 zzzip.01/02/03 严格按号排，子菜单内部同样如此），注册表里没有
+    /// 可用的序号值 —— 用户自定义的顺序只能折算成键名里的序号。序号只决定我们这些项之间的
+    /// 先后；与别的软件的相对位置由 <see cref="MenuPlacement"/> 的置顶/置底决定。
+    /// </summary>
+    public static string KeyNameFor(int index, string keyPart) => $"{KeyPrefix}{index + 1:00}.{keyPart}";
+
+    /// <summary>写入右键菜单并刷新资源管理器缓存。返回已注册的菜单名。</summary>
     public IReadOnlyList<string> Register(bool cascade = false)
     {
+        var settings = MenuSettings.Load();
+        settings.Cascade = cascade;
+        return Register(settings);
+    }
+
+    /// <summary>按给定设置写入右键菜单（显隐、顺序、置顶/置底、单独分组）。</summary>
+    public IReadOnlyList<string> Register(MenuSettings settings)
+    {
+        settings.Normalize();
+
         // 只清菜单键：注册必须是幂等的，但绝不能顺手把用户已经建立的
         // 文件关联（.ext 默认值 + ProgID）一起重置掉。
         CleanupMenuKeys();
-        RegisterFileVerbs(cascade);
-        RegisterArchiveVerbs(cascade);
+        RegisterFileVerbs(settings);
+        RegisterArchiveVerbs(settings);
         WriteProgIds();            // 供「打开方式」与关联使用
-        SaveOptions(cascade);
+        SaveOptions(settings);
         NotifyShell();
 
-        return cascade
-            ? ["zzzip 文件菜单（层叠）", "zzzip 压缩包菜单（层叠）"]
-            : ["zzzip 文件菜单", "zzzip 压缩包菜单"];
+        var file = settings.File.Submenu ? "zzzip 文件菜单（独立子菜单）" : "zzzip 文件菜单";
+        var archive = settings.Archive.Submenu ? "zzzip 压缩包菜单（独立子菜单）" : "zzzip 压缩包菜单";
+        return settings.Cascade ? [file + "·层叠", archive + "·层叠"] : [file, archive];
     }
 
-    public void RegisterFileVerbs(bool cascade)
+    public void RegisterFileVerbs(MenuSettings settings)
     {
-        foreach (var host in HostClasses)
+        var items = Pick(settings.File, settings.Cascade);
+        if (items.Count == 0) return;
+
+        if (settings.File.Submenu)
         {
-            foreach (var item in FileMenuItems(cascade))
+            // 单独分组：宿主上只留一个入口项，具体命令收进 zzzip.menu.file 子菜单
+            foreach (var host in HostClasses)
+                WriteCascadeEntry(host, KeyNameFor(0, "group"), FileSectionLabel, FileSectionClass, items[0].Placement);
+
+            WriteChildren(FileSectionClass, items, expandMore: !settings.Cascade);
+        }
+        else
+        {
+            foreach (var host in HostClasses)
+                WriteItems(host, items, MoreMenuClass);
+        }
+
+        // 层叠模式不再展开「其他压缩命令」
+        if (!settings.Cascade)
+            WriteChildren(MoreMenuClass, Pick(settings.More, cascade: false), expandMore: false);
+    }
+
+    public void RegisterArchiveVerbs(MenuSettings settings)
+    {
+        var items = Pick(settings.Archive, settings.Cascade);
+        if (items.Count == 0) return;
+
+        foreach (var ext in FormatRegistry.AllExtNames())
+        {
+            var hosts = new[] { "." + ext, SystemFileAssociationClass(ext) };
+            foreach (var host in hosts)
             {
-                // Verb 为空的条目即「其他压缩命令」级联入口
-                if (string.IsNullOrEmpty(item.Verb))
-                    WriteCascadeEntry(host, item);
+                if (settings.Archive.Submenu)
+                    WriteCascadeEntry(host, KeyNameFor(0, "group"), ArchiveSectionLabel, ArchiveSectionClass, items[0].Placement);
                 else
-                    WriteVerb(host, item.KeyName, item.Label, item.Verb);
+                    WriteItems(host, items, MoreMenuClass);
             }
         }
 
-        if (!cascade)
-            WriteCascadeChildren();
+        if (settings.Archive.Submenu)
+            WriteChildren(ArchiveSectionClass, items, expandMore: false);
     }
 
-    public void RegisterArchiveVerbs(bool cascade)
+    /// <summary>按设置挑出要写的项：层叠模式下只剩第一个可见项。</summary>
+    private static List<MenuItemOption> Pick(MenuSectionSettings section, bool cascade)
     {
-        foreach (var ext in FormatRegistry.AllExtNames())
+        var items = section.VisibleItems.ToList();
+        return cascade ? items.Take(1).ToList() : items;
+    }
+
+    /// <summary>把一段项目平铺写到某个宿主的 shell 下（顺序即列表顺序）。</summary>
+    private void WriteItems(string classPath, IReadOnlyList<MenuItemOption> items, string cascadeTarget)
+    {
+        for (var i = 0; i < items.Count; i++)
         {
-            var host = "." + ext;
-            foreach (var item in ArchiveMenuItems(cascade))
-                WriteVerb(host, item.KeyName, item.Label, item.Verb);
+            var item = items[i];
+            var keyName = KeyNameFor(i, item.KeyPart);
+            if (string.IsNullOrEmpty(item.Verb))
+                WriteCascadeEntry(classPath, keyName, item.Label, cascadeTarget, item.Placement);
+            else
+                WriteVerb(classPath, keyName, item.Label, item.Verb, item.Placement);
         }
     }
 
-    /// <summary>写一个 verb：<c>Software\Classes\&lt;host&gt;\shell\&lt;key&gt;</c> + 其下 command。</summary>
-    private void WriteVerb(string host, string keyName, string label, string verb)
+    /// <summary>写一段的子菜单内容（承载类的 shell 下）。</summary>
+    private void WriteChildren(string classPath, IReadOnlyList<MenuItemOption> items, bool expandMore)
     {
-        var basePath = $@"{ClassesRoot}\{host}\shell\{keyName}";
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var keyName = KeyNameFor(i, item.KeyPart);
+            if (string.IsNullOrEmpty(item.Verb))
+            {
+                if (!expandMore) continue;      // 层叠模式不展开「其他压缩命令」，只留入口
+                WriteCascadeEntry(classPath, keyName, item.Label, MoreMenuClass, item.Placement);
+            }
+            else
+            {
+                WriteVerb(classPath, keyName, item.Label, item.Verb, item.Placement);
+            }
+        }
+    }
+
+    /// <summary>写一个 verb：<c>Software\Classes\&lt;classPath&gt;\shell\&lt;key&gt;</c> + 其下 command。</summary>
+    private void WriteVerb(string classPath, string keyName, string label, string verb,
+                           MenuPlacement placement = MenuPlacement.Inner)
+    {
+        var basePath = $@"{ClassesRoot}\{classPath}\shell\{keyName}";
         TryWrite(() =>
         {
             using var k = Registry.CurrentUser.CreateSubKey(basePath);
             if (k is null) return;
             k.SetValue(null, label);
             k.SetValue("Icon", $"\"{_exePath}\",0");
-            using var cmd = k.CreateSubKey("command");
+            ApplyPlacement(k, placement);
             // %1 由资源管理器替换为选中项；配合 MultiSelectModel=Player，
             // 多选时资源管理器只调用一次并把所有选中项都传进来。
+            using var cmd = k.CreateSubKey("command");
             cmd?.SetValue(null, $"\"{_exePath}\" --verb={verb} \"%1\"");
         });
+    }
+
+    /// <summary>
+    /// 置顶 / 置底。静态 verb 唯一受支持的位置开关就是 <c>Position</c>
+    /// （实测：Top 会排到「打开方式」之前，Bottom 会排到「属性」之前；再细的顺序只能靠子键名）。
+    /// 另注：<c>CommandFlags=0x20</c>（分隔符）对静态 verb **无效**，实测没有任何效果，所以不提供分隔符选项。
+    /// </summary>
+    private static void ApplyPlacement(RegistryKey k, MenuPlacement placement)
+    {
+        switch (placement)
+        {
+            case MenuPlacement.Top:
+                k.SetValue("Position", "Top");
+                break;
+            case MenuPlacement.Bottom:
+                k.SetValue("Position", "Bottom");
+                break;
+            default:
+                k.DeleteValue("Position", throwOnMissingValue: false);
+                break;
+        }
     }
 
     /// <summary>
@@ -171,41 +273,25 @@ public sealed class ContextMenuRegistrar
     /// 后者指向一个「带 shell 子键」的 HKCR 相对路径。
     /// 单写一个 SubMenu 值是无效的（1.0 版的写法）。
     /// </summary>
-    private void WriteCascadeEntry(string host, MenuItem item)
+    private void WriteCascadeEntry(string classPath, string keyName, string label, string targetClass,
+                                   MenuPlacement placement = MenuPlacement.Inner)
     {
-        var basePath = $@"{ClassesRoot}\{host}\shell\{item.KeyName}";
+        var basePath = $@"{ClassesRoot}\{classPath}\shell\{keyName}";
         TryWrite(() =>
         {
             using var k = Registry.CurrentUser.CreateSubKey(basePath);
             if (k is null) return;
             // 默认值与 MUIVerb 都写上：Windows 优先取 MUIVerb，
             // 但部分旧版本在 SubCommands 场景下会回退读默认值，两个都设最稳。
-            k.SetValue(null, item.Label);
-            k.SetValue("MUIVerb", item.Label);
+            k.SetValue(null, label);
+            k.SetValue("MUIVerb", label);
             k.SetValue("SubCommands", string.Empty);
-            k.SetValue("ExtendedSubCommandsKey", MoreMenuClass);
+            k.SetValue("ExtendedSubCommandsKey", targetClass);
             k.SetValue("Icon", $"\"{_exePath}\",0");
+            ApplyPlacement(k, placement);
         });
     }
 
-    /// <summary>级联子菜单的条目，集中放在 <c>Software\Classes\zzzip.menu.more\shell</c> 下。</summary>
-    private void WriteCascadeChildren()
-    {
-        foreach (var item in MoreFileMenuItems())
-        {
-            var basePath = $@"{ClassesRoot}\{MoreMenuClass}\shell\{item.KeyName}";
-            TryWrite(() =>
-            {
-                using var k = Registry.CurrentUser.CreateSubKey(basePath);
-                if (k is null) return;
-                k.SetValue("MUIVerb", item.Label);
-                k.SetValue(null, item.Label);
-                k.SetValue("Icon", $"\"{_exePath}\",0");
-                using var cmd = k.CreateSubKey("command");
-                cmd?.SetValue(null, $"\"{_exePath}\" --verb={item.Verb} \"%1\"");
-            });
-        }
-    }
 
     /// <summary>为每个压缩扩展名写入自定义 ProgID（含图标与 open 命令）。</summary>
     private void WriteProgIds()
@@ -273,9 +359,18 @@ public sealed class ContextMenuRegistrar
             DeleteVerbSubKeys($@"{ClassesRoot}\{host}\shell");
 
         foreach (var ext in FormatRegistry.AllExtNames())
+        {
             DeleteVerbSubKeys($@"{ClassesRoot}\.{ext}\shell");
+            // 第二个挂载点（见 RegisterArchiveVerbs）：不删的话，用户取消勾选后
+            // 解压项会从 SFA 那条路上继续显示，菜单关不掉。
+            DeleteVerbSubKeys($@"{ClassesRoot}\{SystemFileAssociationClass(ext)}\shell");
+        }
 
         TryDelete($@"{ClassesRoot}\{MoreMenuClass}");
+
+        // 「单独分组」的承载类
+        TryDelete($@"{ClassesRoot}\{FileSectionClass}");
+        TryDelete($@"{ClassesRoot}\{ArchiveSectionClass}");
 
         // 2) 1.0 版错误的 COM 式路径（我们没有 COM 组件，写它只会让资源管理器
         //    去加载一个不存在的处理器，右键菜单因此完全不出现）
@@ -408,30 +503,38 @@ public sealed class ContextMenuRegistrar
 
     public bool IsCascade { get; private set; }
 
-    /// <summary>判断是否已集成：以「*」类下的主菜单项是否存在为准。</summary>
+    /// <summary>
+    /// 判断是否已集成：以「*」类下是否存在我们的任意一个菜单项为准。
+    /// 键名带两位序号（<c>zzzip.01.add</c>），且层级模式下只剩一个入口项，
+    /// 所以不能靠固定键名判断；<c>zzzip.open</c> 属于文件关联，不算菜单项。
+    /// </summary>
     public static bool IsInstalled
     {
         get
         {
             try
             {
-                using var k = Registry.CurrentUser.OpenSubKey(
-                    $@"{ClassesRoot}\*\shell\{KeyPrefix}{Verbs.AddToArchive}");
-                return k?.GetValue(null) is string s && s.Length > 0;
+                using var shell = Registry.CurrentUser.OpenSubKey($@"{ClassesRoot}\*\shell");
+                if (shell?.GetSubKeyNames() is not { } names) return false;
+                return names.Any(n =>
+                    n.StartsWith(KeyPrefix, StringComparison.OrdinalIgnoreCase)
+                    && !n.Equals(OpenVerbKey, StringComparison.OrdinalIgnoreCase));
             }
             catch { return false; }
         }
     }
 
-    public void SaveOptions(bool cascade)
+    public void SaveOptions(MenuSettings settings)
     {
         TryWrite(() =>
         {
             using var k = Registry.CurrentUser.CreateSubKey(OptionsKey);
-            k?.SetValue("CascadeMenu", cascade ? 1 : 0);
+            k?.SetValue("CascadeMenu", settings.Cascade ? 1 : 0);
             k?.SetValue("ExePath", _exePath);
         });
-        IsCascade = cascade;
+        IsCascade = settings.Cascade;
+        // 菜单项顺序/显隐/分组存在单独的子键里，由 MenuSettings 自己负责
+        settings.Save();
     }
 
     public bool LoadOptions()
