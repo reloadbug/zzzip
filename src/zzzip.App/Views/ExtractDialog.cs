@@ -16,7 +16,8 @@ public sealed class ExtractDialog : Window
     private readonly RadioButton _overwriteAll = new() { Content = "全部覆盖", Margin = new Thickness(0, 4, 14, 4) };
     private readonly RadioButton _skipAll = new() { Content = "全部跳过", Margin = new Thickness(0, 4, 8, 4) };
     private readonly CheckBox _keepArchive = new() { Content = "解压后保留压缩包", Margin = new Thickness(8, 4, 8, 4), IsChecked = true };
-    private readonly PasswordBox _passwordBox = new() { Margin = new Thickness(8, 4, 8, 4) };
+    // 密码：支持常用密码下拉 + 显示明文，加密包不给密码也不会再变成一句报错
+    private readonly PasswordField _password = new();
     private readonly TextBlock _summary = new() { Margin = new Thickness(8), Foreground = System.Windows.Media.Brushes.Gray };
 
     private readonly IReadOnlyList<string> _archives;
@@ -53,7 +54,7 @@ public sealed class ExtractDialog : Window
             Margin = new Thickness(0, 0, 0, 10),
         });
         root.Children.Add(Row("解压到", BuildPathRow()));
-        root.Children.Add(Row("密码", _passwordBox));
+        root.Children.Add(Row("密码", _password));
         root.Children.Add(Row("同名文件", BuildConflictRow()));
         root.Children.Add(_keepArchive);
         root.Children.Add(_summary);
@@ -142,11 +143,14 @@ public sealed class ExtractDialog : Window
         var askFirst = _askOnConflict.IsChecked == true;
         var overwriteAll = _overwriteAll.IsChecked == true;
 
+        // 对话框里填的密码先拿去试；勾了「记住」就顺手存进常用密码
+        var typedPassword = _password.Password;
+        if (typedPassword.Length > 0 && _password.Remember) PasswordVault.Shared.Add(typedPassword);
+
         var options = new ArchiveOptions
         {
             OverwriteExisting = overwriteAll,
             KeepArchiveAfterExtract = _keepArchive.IsChecked == true,
-            Password = string.IsNullOrEmpty(_passwordBox.Password) ? null : _passwordBox.Password,
         };
 
         var selected = _selectedEntries;
@@ -165,6 +169,8 @@ public sealed class ExtractDialog : Window
         _status.Text = "正在解压...";
 
         var archives = _archives;
+        var seed = typedPassword.Length > 0 ? typedPassword : null;
+
         Task.Run(() =>
         {
             foreach (var a in archives)
@@ -179,10 +185,15 @@ public sealed class ExtractDialog : Window
                     ? new Func<ArchiveEntry, bool>(e => selected.Contains(e.Path))
                     : null;
 
-                // 每个压缩包单独一份询问状态：多包解压时，前一个包选的「全部」不该顺延到下一个包
-                var resolver = askFirst ? new WpfConflictResolver(() => this) : null;
-
-                ArchiveEngineRouter.Extract(a, sub, options, predicate, progress, CancellationToken.None, resolver);
+                // 每个包走一遍「缺密码就弹框重试」的流程；加密包因此不会再直接报错。
+                // 同名文件询问同样是「一个包一份状态」，前一个包选的「全部」不顺延到下一个包。
+                PasswordPrompt.Run(a, pw =>
+                {
+                    var perArchive = options with { Password = pw };
+                    var resolver = askFirst ? new WpfConflictResolver(() => this) : null;
+                    ArchiveEngineRouter.Extract(a, sub, perArchive, predicate, progress, CancellationToken.None, resolver);
+                    return true;
+                }, this, seed);
             }
         })
         .ContinueWith(t =>

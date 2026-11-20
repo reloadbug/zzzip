@@ -314,6 +314,144 @@ public static class CoreTests
             TestHarness.Equal("机密内容 zzzip", File.ReadAllText(Path.Combine(okDir, "secret.txt")));
         });
 
+        // ---- 密码：缺密码 / 密码错必须是「密码问题」，而不是笼统的「处理失败」 ----
+        // 以前这两种情况都被塞进 InvalidDataException，界面只能弹一句
+        // 「密码错误，或该压缩包已加密」，用户没有输入密码的机会。
+        t.Run("密码：缺密码/密码错抛 PasswordRequiredException（界面据此弹密码框）", () =>
+        {
+            if (!has7z) TestHarness.Skip("本机未找到 7z.exe");
+            var dir = Path.Combine(workDir, "password-flow");
+            Directory.CreateDirectory(dir);
+            var src = Path.Combine(dir, "data.txt");
+            File.WriteAllText(src, "加密测试内容", Encoding.UTF8);
+
+            // 1) 7Z 连文件名一起加密（-mhe=on）：不给密码连条目都读不出来
+            var enc7z = Path.Combine(dir, "secret.7z");
+            ArchiveEngineRouter.Create([src], enc7z, new ArchiveOptions
+            {
+                Format = FormatRegistry.SevenZ,
+                Password = "pw-7z",
+                Level = CompressionLevelOption.Normal,
+            }, null, CancellationToken.None);
+
+            var missing = TestHarness.Throws<PasswordRequiredException>(
+                () => ArchiveEngineRouter.List(enc7z), "7z(-mhe=on) 无密码列出应当抛密码异常");
+            TestHarness.False(missing.WrongPassword, "没给密码时应报告「缺密码」而不是「密码错」");
+            TestHarness.Contains(missing.Message, "密码", "提示语应告诉用户需要密码");
+
+            var wrong = TestHarness.Throws<PasswordRequiredException>(
+                () => ArchiveEngineRouter.List(enc7z, "bad-password"), "7z(-mhe=on) 密码错应当抛密码异常");
+            TestHarness.True(wrong.WrongPassword, "给了错密码时应标记为「密码错」，界面才能提示重输");
+
+            TestHarness.Equal(1, ArchiveEngineRouter.List(enc7z, "pw-7z").Count, "给对密码后应能列出条目");
+
+            // 2) 加密 ZIP（文件名可见、条目加密）：列出不需要密码，但条目要标 IsEncrypted
+            var encZip = Path.Combine(dir, "secret.zip");
+            ArchiveEngineRouter.Create([src], encZip, new ArchiveOptions
+            {
+                Format = FormatRegistry.Zip,
+                Password = "pw-zip",
+            }, null, CancellationToken.None);
+
+            var zipEntries = ArchiveEngineRouter.List(encZip);
+            TestHarness.True(zipEntries.Any(e => e.IsEncrypted), "加密 ZIP 的条目应标记 IsEncrypted");
+
+            // 3) 解压：无密码、密码错都要抛密码异常；密码对了才解得出来
+            var noPass = TestHarness.Throws<PasswordRequiredException>(() => ArchiveEngineRouter.Extract(
+                encZip, Path.Combine(dir, "x1"), new ArchiveOptions { OverwriteExisting = true },
+                null, null, CancellationToken.None), "加密 ZIP 无密码解压应当抛密码异常");
+            TestHarness.False(noPass.WrongPassword, "没给密码时就该说「需要密码」");
+
+            var badPass = TestHarness.Throws<PasswordRequiredException>(() => ArchiveEngineRouter.Extract(
+                encZip, Path.Combine(dir, "x2"),
+                new ArchiveOptions { OverwriteExisting = true, Password = "bad-password" },
+                null, null, CancellationToken.None), "加密 ZIP 密码错应当抛密码异常");
+            TestHarness.True(badPass.WrongPassword);
+
+            var okDir = Path.Combine(dir, "x3");
+            ArchiveEngineRouter.Extract(encZip, okDir,
+                new ArchiveOptions { OverwriteExisting = true, Password = "pw-zip" },
+                null, null, CancellationToken.None);
+            TestHarness.Equal("加密测试内容", File.ReadAllText(Path.Combine(okDir, "data.txt")),
+                "给对密码后应能解出内容");
+
+            // 4) 完整性测试也要能把密码问题抛出来，而不是含糊地说「可能已损坏」
+            TestHarness.Throws<PasswordRequiredException>(
+                () => ArchiveEngineRouter.Test(encZip, null, null, CancellationToken.None),
+                "测试加密包时缺密码应抛密码异常");
+            TestHarness.True(ArchiveEngineRouter.Test(encZip, "pw-zip", null, CancellationToken.None),
+                "密码正确时完整性测试应通过");
+
+            // 5) 密码错了不能伪装成「包坏了」：异常类型必须能被界面单独识别
+            TestHarness.True(PasswordRequiredException.LooksLikePasswordProblem("Enter password (will not be echoed):"),
+                "7z 要密码的那行输出应被认出来");
+            TestHarness.True(PasswordRequiredException.LooksLikePasswordProblem(
+                    "ERROR: secret.txt : Cannot open encrypted archive. Wrong password?"),
+                "7z -mhe=on 的密码错提示应被认出来");
+            TestHarness.True(PasswordRequiredException.LooksLikePasswordProblem("ERROR: Wrong password : data.txt"),
+                "zip 的密码错提示应被认出来");
+            TestHarness.False(PasswordRequiredException.LooksLikePasswordProblem("ERROR: Access is denied."),
+                "普通错误不该被误判成密码问题");
+        });
+
+        t.Run("密码本：常用密码的增删、顺序、上限与明文持久化", () =>
+        {
+            var dir = Path.Combine(workDir, "vault");
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, "passwords.txt");
+
+            var oldDataDir = Environment.GetEnvironmentVariable("ZZZIP_DATA_DIR");
+            try
+            {
+                var vault = new PasswordVault(file);
+                TestHarness.Equal(0, vault.Entries.Count, "新密码本应为空");
+
+                vault.Add("alpha");
+                vault.Add("beta");
+                // 前后空格不剪：密码里的空格是有意义的，剪掉会导致「输对了却解不开」
+                vault.Add(" alpha ");
+                TestHarness.Equal(" alpha ", vault.Entries[0], "最近用的排最前");
+                TestHarness.Equal(3, vault.Entries.Count);
+
+                vault.Add("beta");
+                TestHarness.Equal("beta", vault.Entries[0], "重复的密码应提到最前而不是新增一条");
+                TestHarness.Equal(3, vault.Entries.Count, "重复添加不应增加条数");
+
+                vault.Add("pw-7z");
+                var lines = File.ReadAllLines(file);
+                TestHarness.Equal("pw-7z", lines[0], "密码本文件第一行应是最近用的密码");
+                TestHarness.Equal(vault.Entries.Count, lines.Length, "文件行数应与内存一致");
+
+                var reopened = new PasswordVault(file);
+                TestHarness.Equal(vault.Entries.Count, reopened.Entries.Count, "重新打开应读回同样的密码");
+                TestHarness.Equal(vault.Entries[0], reopened.Entries[0], "顺序也要照原样读回");
+
+                TestHarness.True(reopened.Remove("beta"), "删除存在的密码应返回 true");
+                TestHarness.False(reopened.Remove("beta"), "重复删除应返回 false");
+                TestHarness.Equal(vault.Entries.Count - 1, new PasswordVault(file).Entries.Count,
+                    "删除应立刻写回文件");
+
+                var many = new PasswordVault(Path.Combine(dir, "many.txt"));
+                for (var i = 0; i < PasswordVault.MaxEntries + 5; i++) many.Add("p" + i);
+                TestHarness.Equal(PasswordVault.MaxEntries, many.Entries.Count, "密码本应裁到上限");
+                TestHarness.Equal("p" + (PasswordVault.MaxEntries + 4), many.Entries[0], "最新的应排最前");
+
+                many.Clear();
+                TestHarness.Equal(0, many.Entries.Count);
+                TestHarness.Equal(0, new PasswordVault(Path.Combine(dir, "many.txt")).Entries.Count,
+                    "清空应写回文件");
+
+                // 默认位置必须能被 ZZZIP_DATA_DIR 改掉：自动化测试绝不能碰用户真实的密码本
+                Environment.SetEnvironmentVariable("ZZZIP_DATA_DIR", dir);
+                TestHarness.Equal(Path.Combine(dir, "passwords.txt"), PasswordVault.DefaultFilePath(),
+                    "ZZZIP_DATA_DIR 应能改变密码本位置");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("ZZZIP_DATA_DIR", oldDataDir);
+            }
+        });
+
         t.Run("7-Zip 内核：固实压缩（多小文件，体积应优势明显）", () =>
         {
             if (!has7z) TestHarness.Skip("本机未找到 7z.exe");

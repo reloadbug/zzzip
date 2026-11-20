@@ -16,8 +16,9 @@ public sealed class CompressDialog : Window
     private readonly ComboBox _volumeBox = new() { Margin = new Thickness(8, 4, 8, 4) };
     private readonly CheckBox _solidBox = new() { Content = "固实压缩（仅 7Z）", Margin = new Thickness(8, 4, 8, 4) };
     private readonly CheckBox _sfxBox = new() { Content = "创建自解压文件（EXE）", Margin = new Thickness(8, 4, 8, 4) };
-    private readonly PasswordBox _passwordBox = new() { Margin = new Thickness(8, 4, 8, 4) };
-    private readonly PasswordBox _password2Box = new() { Margin = new Thickness(8, 4, 8, 4) };
+    // 密码：一个框就够 —— 勾「显示密码」能看明文，输错了当场就能看出来，
+    // 比「输两遍核对」更直观；常用密码下拉还能直接复用上次的口令。
+    private readonly PasswordField _password = new();
     private readonly TextBox _commentBox = new() { Margin = new Thickness(8, 4, 8, 4), AcceptsReturn = true, Height = 52 };
     private readonly TextBlock _summary = new() { Margin = new Thickness(8), Foreground = System.Windows.Media.Brushes.Gray };
 
@@ -70,8 +71,7 @@ public sealed class CompressDialog : Window
         root.Children.Add(Row("压缩分卷大小", _volumeBox));
         root.Children.Add(_solidBox);
         root.Children.Add(_sfxBox);
-        root.Children.Add(Row("加密码", _passwordBox));
-        root.Children.Add(Row("确认密码", _password2Box));
+        root.Children.Add(Row("加密码", _password));
         root.Children.Add(Row("添加注释", _commentBox));
         root.Children.Add(_summary);
         root.Children.Add(BuildButtons());
@@ -150,11 +150,8 @@ public sealed class CompressDialog : Window
 
         var format = FormatRegistry.CreatableFormats[Math.Max(0, _formatBox.SelectedIndex)];
 
-        if (_passwordBox.Password.Length > 0 && _passwordBox.Password != _password2Box.Password)
-        {
-            MessageBox.Show("两次输入的密码不一致。", "zzzip", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
+        var password = _password.Password;
+        if (password.Length > 0 && _password.Remember) PasswordVault.Shared.Add(password);
 
         var volumeMb = _volumeBox.SelectedIndex switch
         {
@@ -173,7 +170,7 @@ public sealed class CompressDialog : Window
             },
             Solid = _solidBox.IsChecked == true,
             VolumeSizeMb = volumeMb,
-            Password = string.IsNullOrEmpty(_passwordBox.Password) ? null : _passwordBox.Password,
+            Password = password.Length == 0 ? null : password,
             Comment = string.IsNullOrWhiteSpace(_commentBox.Text) ? null : _commentBox.Text,
             CreateSfx = _sfxBox.IsChecked == true,
         };

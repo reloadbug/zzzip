@@ -59,8 +59,8 @@ public static class ArchiveEngineRouter
 
     // ---- 便捷门面：UI 与右键菜单直接调用，无需自己判断用哪个内核 ----
 
-    public static IReadOnlyList<ArchiveEntry> List(string archivePath) =>
-        ForExtract(archivePath).List(archivePath);
+    public static IReadOnlyList<ArchiveEntry> List(string archivePath, string? password = null) =>
+        ForExtract(archivePath).List(archivePath, password);
 
     public static void Extract(string archivePath, string destinationDir, ArchiveOptions options,
                                Func<ArchiveEntry, bool>? entryPredicate,
@@ -85,33 +85,39 @@ public static class ArchiveEngineRouter
 
     /// <summary>解压到“压缩包名\”同名文件夹（360 默认右键项）。</summary>
     /// <param name="conflicts">同名文件询问通道；传了就逐个问，null 则按选项静默处理。</param>
+    /// <param name="password">加密包的口令；缺密码或密码错会抛 <see cref="PasswordRequiredException"/>。</param>
     public static void ExtractToOwnFolder(string archivePath, IProgress<ArchiveProgress>? progress, CancellationToken ct,
-                                          IConflictResolver? conflicts = null)
+                                          IConflictResolver? conflicts = null, string? password = null)
     {
         var parent = Path.GetDirectoryName(Path.GetFullPath(archivePath)) ?? "";
         var target = Path.Combine(parent, Path.GetFileNameWithoutExtension(archivePath));
         Directory.CreateDirectory(target);
-        Extract(archivePath, target, new ArchiveOptions(), null, progress, ct, conflicts);
+        Extract(archivePath, target, new ArchiveOptions { Password = password }, null, progress, ct, conflicts);
     }
 
     /// <summary>解压到压缩包所在目录（360 的“解压到当前文件夹”）。</summary>
     /// <param name="conflicts">同名文件询问通道；传了就逐个问，null 则按选项静默处理。</param>
+    /// <param name="password">加密包的口令；缺密码或密码错会抛 <see cref="PasswordRequiredException"/>。</param>
     public static void ExtractToHere(string archivePath, IProgress<ArchiveProgress>? progress, CancellationToken ct,
-                                     IConflictResolver? conflicts = null)
+                                     IConflictResolver? conflicts = null, string? password = null)
     {
         var parent = Path.GetDirectoryName(Path.GetFullPath(archivePath)) ?? "";
-        Extract(archivePath, parent, new ArchiveOptions { ExtractToSubFolderPerArchive = false },
-                null, progress, ct, conflicts);
+        Extract(archivePath, parent, new ArchiveOptions
+        {
+            ExtractToSubFolderPerArchive = false,
+            Password = password,
+        }, null, progress, ct, conflicts);
     }
 
     /// <summary>解压到指定目录（360 的“解压到指定文件夹…”）。</summary>
     /// <param name="conflicts">同名文件询问通道；传了就逐个问，null 则按选项静默处理。</param>
+    /// <param name="password">加密包的口令；缺密码或密码错会抛 <see cref="PasswordRequiredException"/>。</param>
     public static void ExtractToDirectory(string archivePath, string targetDir,
                                           IProgress<ArchiveProgress>? progress, CancellationToken ct,
-                                          IConflictResolver? conflicts = null)
+                                          IConflictResolver? conflicts = null, string? password = null)
     {
         Directory.CreateDirectory(targetDir);
-        Extract(archivePath, targetDir, new ArchiveOptions(), null, progress, ct, conflicts);
+        Extract(archivePath, targetDir, new ArchiveOptions { Password = password }, null, progress, ct, conflicts);
     }
 
     /// <summary>压缩到所在目录输出 xxx.zip（360 的“添加到&quot;文件名.zip&quot;”）。</summary>

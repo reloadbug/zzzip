@@ -102,7 +102,8 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         return _cachedExe;
     }
 
-    public IReadOnlyList<ArchiveEntry> List(string archivePath) => ListInternal(archivePath, null);
+    public IReadOnlyList<ArchiveEntry> List(string archivePath, string? password = null) =>
+        ListInternal(archivePath, password);
 
     /// <summary>
     /// 列出条目。加密包（尤其带 -mhe=on 的）必须带密码才能列出文件名。
@@ -117,7 +118,7 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         args.Add(archivePath);
 
         var code = Run(args, null, out var err);
-        if (code != 0) throw new InvalidDataException(ErrorMessage(err, archivePath));
+        if (code != 0) throw Failure(err, _stdout.ToString(), archivePath, password);
 
         return ParseListing(_stdout.ToString(), archivePath);
     }
@@ -254,7 +255,7 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         if (entryNames is not null) args.AddRange(entryNames);
 
         var code = Run(args, MakeProgressLineHandler(progress, total), out var err, ct);
-        if (code != 0) throw new InvalidDataException(ErrorMessage(err, archivePath));
+        if (code != 0) throw Failure(err, _stdout.ToString(), archivePath, options.Password);
     }
 
     /// <summary>把条目名切成若干批，避开命令行长度上限（Windows 是 32767 字符，这里留足余量）。</summary>
@@ -318,6 +319,10 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         if (code != 0) throw new IOException(ErrorMessage(err, outputArchivePath));
     }
 
+    /// <summary>
+    /// 完整性测试。密码缺失或错误时抛 <see cref="PasswordRequiredException"/>，
+    /// 让界面有机会弹密码框；包真损坏时返回 false（那不是密码问题）。
+    /// </summary>
     public bool Test(string archivePath, string? password,
                      IProgress<ArchiveProgress>? progress, CancellationToken ct)
     {
@@ -325,7 +330,15 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         if (!string.IsNullOrEmpty(password)) args.Add("-p" + password);
         args.Add(archivePath);
 
-        return Run(args, MakeProgressLineHandler(progress, 0), out _, ct) == 0;
+        var code = Run(args, MakeProgressLineHandler(progress, 0), out var err, ct);
+        if (code == 0) return true;
+
+        // 密码问题要抛出来让上层重试；其余错误按「测试不通过」处理
+        if (PasswordRequiredException.LooksLikePasswordProblem(err)
+            || PasswordRequiredException.LooksLikePasswordProblem(_stdout.ToString()))
+            throw Failure(err, _stdout.ToString(), archivePath, password);
+
+        return false;
     }
 
     // ---------- 内部实现 ----------
@@ -502,6 +515,25 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         proc.WaitForExit();
         errorText = err.ToString();
         return proc.ExitCode;
+    }
+
+    /// <summary>
+    /// 7z 跑失败了：把「缺密码 / 密码错」翻译成 <see cref="PasswordRequiredException"/>
+    /// （上层据此弹密码框并重试），其余情况照旧给出可照着做的中文提示。
+    /// </summary>
+    private static Exception Failure(string stderr, string stdout, string archivePath, string? password)
+    {
+        var name = Path.GetFileName(archivePath);
+
+        if (PasswordRequiredException.LooksLikePasswordProblem(stderr)
+            || PasswordRequiredException.LooksLikePasswordProblem(stdout))
+        {
+            return string.IsNullOrEmpty(password)
+                ? new PasswordRequiredException($"{name} 已加密，需要密码才能打开。", archivePath, wrongPassword: false)
+                : new PasswordRequiredException($"{name} 的密码不正确。", archivePath, wrongPassword: true);
+        }
+
+        return new InvalidDataException(ErrorMessage(stderr, archivePath));
     }
 
     /// <summary>

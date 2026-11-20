@@ -84,13 +84,19 @@ public partial class MainWindow : Window
     {
         try
         {
-            var entries = ArchiveEngineRouter.List(path);
+            // 加密包可能连条目名都读不出来（7z -mhe=on），这里弹密码框并重试；
+            // 读出来的条目里 Encrypted 的会在「修改时间」列带一把锁。
+            var entries = PasswordPrompt.Run(path, password => ArchiveEngineRouter.List(path, password), this);
             _currentArchive = path;
             TitleText.Text = System.IO.Path.GetFileName(path) + " - zzzip";
             PathHint.Text = System.IO.Path.GetDirectoryName(path) ?? string.Empty;
             EntryList.ItemsSource = entries.Select(e => new EntryRow { Entry = e }).ToList();
             EmptyHint.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             RefreshStatus();
+        }
+        catch (ExtractCancelledException)
+        {
+            // 用户在密码框里点了取消：这是他主动中止，保持原来的界面，不弹报错
         }
         catch (Exception ex)
         {
@@ -182,8 +188,12 @@ public partial class MainWindow : Window
     {
         if (CurrentArchive is null) { MessageBox.Show("请先打开一个压缩包。", "zzzip"); return; }
         var archive = CurrentArchive;
-        RunAsync("一键解压中...", () => ArchiveEngineRouter.ExtractToOwnFolder(
-            archive, MakeProgress(), _cts.Token, new WpfConflictResolver(() => this)));
+        RunAsync("一键解压中...", () => PasswordPrompt.Run(archive, password =>
+        {
+            ArchiveEngineRouter.ExtractToOwnFolder(archive, MakeProgress(), _cts.Token,
+                new WpfConflictResolver(() => this), password);
+            return true;
+        }, this));
     }
 
     private void OnTestArchive(object sender, RoutedEventArgs e)
@@ -192,7 +202,9 @@ public partial class MainWindow : Window
         var archive = CurrentArchive;
         RunAsync("正在测试压缩包...", () =>
         {
-            var ok = ArchiveEngineRouter.Test(archive, null, MakeProgress(), _cts.Token);
+            // 加密包要先有密码才能测；缺密码/密码错由 PasswordPrompt 弹框解决
+            var ok = PasswordPrompt.Run(
+                archive, password => ArchiveEngineRouter.Test(archive, password, MakeProgress(), _cts.Token), this);
             MessageBox.Show(ok ? "测试通过，压缩包完整。" : "测试失败，压缩包可能已损坏。", "zzzip",
                 MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
         });

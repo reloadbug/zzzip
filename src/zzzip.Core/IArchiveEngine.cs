@@ -14,7 +14,11 @@ public interface IArchiveEngine
     bool SupportsSfx { get; }
 
     /// <summary>读取条目列表，不解压内容。</summary>
-    IReadOnlyList<ArchiveEntry> List(string archivePath);
+    /// <param name="password">
+    /// 加密了文件名的包（7z 的 -mhe=on）不给密码连条目都读不出来；
+    /// 缺密码或密码错时抛 <see cref="PasswordRequiredException"/>，而不是普通的数据错误。
+    /// </param>
+    IReadOnlyList<ArchiveEntry> List(string archivePath, string? password = null);
 
     /// <summary>把包内条目解压到目标目录。</summary>
     /// <param name="entryPredicate">返回 true 的条目才被解压；null 表示全部。</param>

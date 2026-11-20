@@ -48,14 +48,17 @@ public static class ShellVerbRunner
 
             // 右键菜单触发的解压同样要问同名文件：以前这里是静默跳过的，
             // 用户既不知道跳过了什么，也没机会选覆盖。
+            // 加密包也不再直接报错：缺密码/密码错就弹密码框重试（--silent 下不弹，照旧报错）。
             case ContextMenuRegistrar.Verbs.ExtractToOwn:
                 foreach (var a in archives)
-                    ArchiveEngineRouter.ExtractToOwnFolder(a, null, CancellationToken.None, Prompts());
+                    RunExtract(a, cmd.Silent,
+                        password => ArchiveEngineRouter.ExtractToOwnFolder(a, null, CancellationToken.None, Prompts(), password));
                 break;
 
             case ContextMenuRegistrar.Verbs.ExtractHere:
                 foreach (var a in archives)
-                    ArchiveEngineRouter.ExtractToHere(a, null, CancellationToken.None, Prompts());
+                    RunExtract(a, cmd.Silent,
+                        password => ArchiveEngineRouter.ExtractToHere(a, null, CancellationToken.None, Prompts(), password));
                 break;
 
             case ContextMenuRegistrar.Verbs.ExtractTo:
@@ -68,5 +71,20 @@ public static class ShellVerbRunner
                 else System.Windows.MessageBox.Show("无法识别的右键菜单命令。", "zzzip");
                 break;
         }
+    }
+
+    /// <summary>
+    /// 跑一次右键解压。加密包缺密码或密码错会弹密码框重试；
+    /// --silent（自动化 / 计划任务）下不弹任何东西，让异常照旧走到 Program 的 stderr + 退出码。
+    /// </summary>
+    private static void RunExtract(string archivePath, bool silent, Action<string?> extract)
+    {
+        if (silent)
+        {
+            extract(null);
+            return;
+        }
+
+        PasswordPrompt.Run(archivePath, password => { extract(password); return true; });
     }
 }

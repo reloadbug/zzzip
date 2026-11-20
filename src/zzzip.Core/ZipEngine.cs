@@ -18,7 +18,13 @@ public sealed class ZipEngine : IArchiveEngine
     public bool SupportsMultiVolume => false;    // 分卷交给 7z 内核
     public bool SupportsSfx => false;            // SFX 由 7z 内核生成
 
-    public IReadOnlyList<ArchiveEntry> List(string archivePath)
+    /// <remarks>
+    /// <paramref name="password"/> 在这里用不上：加密 ZIP 交给 7-Zip 内核处理
+    /// （见 <see cref="ArchiveEngineRouter"/>，它有 7z.exe 时一律走 7z）。
+    /// 内置内核读 AES/ZipCrypto 条目时 .NET 会直接抛「不支持的方法」，
+    /// 所以这个参数只为接口统一，不做静默降级。
+    /// </remarks>
+    public IReadOnlyList<ArchiveEntry> List(string archivePath, string? password = null)
     {
         using var zip = OpenRead(archivePath);
         var list = new List<ArchiveEntry>(zip.Entries.Count);
