@@ -4,12 +4,12 @@
 #   ./scripts/publish.sh              # 自包含单文件（推荐，目标机无需装 .NET）
 #   ./scripts/publish.sh -f           # 框架依赖（体积小，需目标机装 .NET 10 运行时）
 #
-# 产物位于 artifacts/zzzip-win-x64/
+# 产物位于 dist/zzzip-win-x64/，分发包放在 dist/ 下，且只保留最新一版。
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
-OUT="$ROOT/artifacts/zzzip-win-x64"
+OUT="$ROOT/dist/zzzip-win-x64"
 
 FRAMEWORK_DEPENDENT=false
 [[ "${1:-}" == "-f" ]] && FRAMEWORK_DEPENDENT=true
@@ -69,7 +69,10 @@ fi
 VERSION=$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' "$ROOT/src/zzzip.App/zzzip.App.csproj" | head -1)
 VERSION="${VERSION:-0.0.0}"
 DIST_NAME="zzzip-${VERSION}-win-x64.zip"
-DIST_PATH="$ROOT/artifacts/$DIST_NAME"
+DIST_PATH="$ROOT/dist/$DIST_NAME"
+
+# 只保留一个最新版：打包前清掉 dist 下历史版本的分发包
+rm -f "$ROOT"/dist/zzzip-*-win-x64.zip 2>/dev/null || true
 
 if [[ -n "$SEVENZIP" ]]; then
   rm -f "$DIST_PATH"
@@ -82,6 +85,24 @@ if [[ -n "$SEVENZIP" ]]; then
   fi
 else
   echo "!! 未找到 7z.exe，跳过 zip 打包。"
+fi
+
+# 部署到本机安装目录，覆盖旧版本。dist 是每次打包的产物，本机长期运行的是这一份；
+# 右键菜单的动词命令里嵌的是绝对路径，安装目录固定不变，所以以后打包不必重新注册菜单。
+INSTALL_DIR="${ZZZIP_INSTALL_DIR:-/d/Program Files/zzzip}"
+if mkdir -p "$INSTALL_DIR" 2>/dev/null; then
+  cp -f "$OUT/zzzip.exe" "$INSTALL_DIR/zzzip.exe" 2>/dev/null && DEPLOYED=true || DEPLOYED=false
+  for extra in 7z.exe 7z.sfx 使用说明.md 7-Zip引擎说明.md; do
+    [[ -f "$OUT/$extra" ]] && cp -f "$OUT/$extra" "$INSTALL_DIR/$extra" 2>/dev/null || true
+  done
+  if $DEPLOYED; then
+    printf '%s\n' "$VERSION" > "$INSTALL_DIR/version.txt" 2>/dev/null || true
+    echo ">> 已部署到本机安装目录：$INSTALL_DIR（替换旧版本 v$VERSION）"
+  else
+    echo "!! 无法写入 $INSTALL_DIR/zzzip.exe（可能程序正在运行，退出后重跑），dist 产物不受影响。"
+  fi
+else
+  echo "!! 安装目录 $INSTALL_DIR 不可写，跳过部署（可用 ZZZIP_INSTALL_DIR 指定其它路径）。"
 fi
 
 echo

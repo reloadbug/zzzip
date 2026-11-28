@@ -6,8 +6,7 @@ obj/
 zzzip.ini
 Data/
 Temp/
-artifacts/
-publish/
+dist/
 *.log
 .selftest-work/
 .selftest-console.txt

@@ -193,7 +193,7 @@ static string? AutoLocateApp()
         Path.Combine(baseDir, "zzzip.exe"),
         Path.Combine(baseDir, "..", "..", "..", "..", "zzzip.App", "bin", "Debug", "net10.0-windows", "zzzip.exe"),
         Path.Combine(baseDir, "..", "..", "..", "..", "zzzip.App", "bin", "Release", "net10.0-windows", "zzzip.exe"),
-        Path.Combine(baseDir, "..", "..", "..", "..", "..", "artifacts", "zzzip.exe"),
+        Path.Combine(baseDir, "..", "..", "..", "..", "..", "dist", "zzzip-win-x64", "zzzip.exe"),
     };
     return candidates.Select(Path.GetFullPath).FirstOrDefault(File.Exists);
 }

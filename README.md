@@ -60,12 +60,14 @@ dotnet build zzzip.slnx -c Release
 
 # 打发布包（自包含单文件 + 7-Zip 引擎 + 说明；同时产出可分发的 zip）
 bash scripts/publish.sh
-#   → artifacts/zzzip-win-x64/                 解压即用的绿色目录
-#   → artifacts/zzzip-1.1.1-win-x64.zip        可直接分发的压缩包
+#   → dist/zzzip-win-x64/                 解压即用的绿色目录
+#   → dist/zzzip-1.1.1-win-x64.zip        可直接分发的压缩包（dist 里只保留最新一版）
+# 每次打包同时覆盖安装到 D:\\Program Files\\zzzip（本机长期运行这份，右键菜单也指向它；
+# 安装目录可用环境变量 ZZZIP_INSTALL_DIR 改）
 
 # 运行自动测试（退出码 = 失败数，0 表示全部通过）
 src/zzzip.SelfTest/bin/Release/net10.0-windows/zzzip.SelfTest.exe \
-  --exe=artifacts/zzzip-win-x64/zzzip.exe
+  --exe=dist/zzzip-win-x64/zzzip.exe
 
 # 启动主界面
 src/zzzip.App/bin/Release/net10.0-windows/zzzip.exe
