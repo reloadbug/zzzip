@@ -24,17 +24,29 @@ public static class ShellVerbRunner
         switch (cmd.Verb)
         {
             case ContextMenuRegistrar.Verbs.AddToArchive:
+            {
                 // 打开【您将创建一个压缩文件】设置对话框，与 360 行为一致
-                new CompressDialog(files).ShowDialog();
+                var merged = MergeSelection(ContextMenuRegistrar.Verbs.AddToArchive, targets, cmd.Silent);
+                if (merged is null) break;
+                new CompressDialog(merged.Where(File.Exists).ToList()).ShowDialog();
                 break;
+            }
 
             case ContextMenuRegistrar.Verbs.QuickZip:
-                ArchiveEngineRouter.CreateQuickZip(targets, cmd.PresetName, null, CancellationToken.None);
+            {
+                var merged = MergeSelection(ContextMenuRegistrar.Verbs.QuickZip, targets, cmd.Silent);
+                if (merged is null) break;
+                ArchiveEngineRouter.CreateQuickZip(merged, cmd.PresetName, null, CancellationToken.None);
                 break;
+            }
 
             case ContextMenuRegistrar.Verbs.HighRatio7z:
-                ArchiveEngineRouter.CreateHighRatio7z(targets, cmd.PresetName, null, CancellationToken.None);
+            {
+                var merged = MergeSelection(ContextMenuRegistrar.Verbs.HighRatio7z, targets, cmd.Silent);
+                if (merged is null) break;
+                ArchiveEngineRouter.CreateHighRatio7z(merged, cmd.PresetName, null, CancellationToken.None);
                 break;
+            }
 
             case ContextMenuRegistrar.Verbs.EachSeparately:
                 ArchiveEngineRouter.CreateEachSeparately(
@@ -42,9 +54,13 @@ public static class ShellVerbRunner
                 break;
 
             case ContextMenuRegistrar.Verbs.ZipAndMail:
-                ArchiveEngineRouter.CreateQuickZip(targets, cmd.PresetName, null, CancellationToken.None);
+            {
+                var merged = MergeSelection(ContextMenuRegistrar.Verbs.ZipAndMail, targets, cmd.Silent);
+                if (merged is null) break;
+                ArchiveEngineRouter.CreateQuickZip(merged, cmd.PresetName, null, CancellationToken.None);
                 Process.Start(new ProcessStartInfo("mailto:") { UseShellExecute = true });
                 break;
+            }
 
             // 右键菜单触发的解压同样要问同名文件：以前这里是静默跳过的，
             // 用户既不知道跳过了什么，也没机会选覆盖。
@@ -71,6 +87,32 @@ public static class ShellVerbRunner
                 else System.Windows.MessageBox.Show("无法识别的右键菜单命令。", "zzzip");
                 break;
         }
+    }
+
+    /// <summary>
+    /// 多选压缩的合批。
+    ///
+    /// 资源管理器对注册表静态动词是**每个选中项各起一个进程**、每个进程只带一个 %1，
+    /// 所以「选中 3 个文件 → 添加到 ZIP 压缩包」会变成 3 个包。这里让同一次选择的多个
+    /// 进程互相汇合（见 <see cref="ShellBatchQueue"/>）：先到的收集全部文件再压，
+    /// 于是只产出一个包，名字取所在文件夹名。
+    ///
+    /// 只在「恰好一个目标」且非 --silent 时合批：脚本化调用是一个进程压一批，不该等；
+    /// 已经拿到多个目标说明已经合过了，也不该等。
+    /// </summary>
+    /// <returns>null 表示这批由别的进程负责，本进程应安静退出。</returns>
+    private static IReadOnlyList<string>? MergeSelection(string verb, IReadOnlyList<string> targets, bool silent)
+    {
+        if (silent || targets.Count != 1) return targets;
+
+        string folder;
+        try { folder = Path.GetDirectoryName(Path.GetFullPath(targets[0])) ?? string.Empty; }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return targets;
+        }
+
+        return ShellBatchQueue.Collect(verb + "|" + folder, targets);
     }
 
     /// <summary>

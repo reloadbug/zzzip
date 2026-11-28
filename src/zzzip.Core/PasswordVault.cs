@@ -42,7 +42,7 @@ public sealed class PasswordVault
 
     public static string DefaultFilePath() => Path.Combine(DefaultDataDirectory(), FileName);
 
-    private static string DefaultDataDirectory()
+    internal static string DefaultDataDirectory()
     {
         var fromEnv = Environment.GetEnvironmentVariable(DataDirEnvVar);
         if (!string.IsNullOrWhiteSpace(fromEnv)) return fromEnv;

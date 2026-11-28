@@ -452,6 +452,63 @@ public static class CoreTests
             }
         });
 
+        t.Run("多选压缩合批：同一次选择的多个进程只产出一个包（名字取文件夹名）", () =>
+        {
+            var dir = Path.Combine(workDir, "batch");
+            Directory.CreateDirectory(dir);
+            var f1 = Path.Combine(dir, "a.txt");
+            var f2 = Path.Combine(dir, "b.txt");
+            var f3 = Path.Combine(dir, "c.txt");
+            File.WriteAllText(f1, "AAA");
+            File.WriteAllText(f2, "BBB");
+            File.WriteAllText(f3, "CCC");
+
+            var oldDataDir = Environment.GetEnvironmentVariable("ZZZIP_DATA_DIR");
+            try
+            {
+                Environment.SetEnvironmentVariable("ZZZIP_DATA_DIR", dir);
+                var key = "quickzip|" + dir;
+
+                // 资源管理器对静态动词是「每个选中项起一个进程」，
+                // 这里用三个线程模拟三个进程：先到的当收集者，后两个登记后退出。
+                IReadOnlyList<string>? leaderResult = null;
+                var leader = new Thread(() => leaderResult = ShellBatchQueue.Collect(
+                    key, [f1], TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(3)));
+                leader.Start();
+                Thread.Sleep(120);
+
+                TestHarness.True(ShellBatchQueue.Collect(key, [f2]) is null,
+                    "后来者应登记自己的文件后返回 null（由收集者负责产包）");
+                TestHarness.True(ShellBatchQueue.Collect(key, [f3]) is null,
+                    "第二个后来者同样只登记、不产包");
+
+                leader.Join();
+                TestHarness.True(leaderResult is not null, "收集者应返回合并后的目标列表");
+                TestHarness.Equal(3, leaderResult!.Count, "三个进程各自的文件应合成一批");
+                foreach (var p in new[] { f1, f2, f3 })
+                    TestHarness.True(leaderResult.Contains(p), "合批结果应包含 " + Path.GetFileName(p));
+
+                // 只有一个文件时不该等别人，也不该返回 null
+                var solo = ShellBatchQueue.Collect(key + "|solo", [f1],
+                    TimeSpan.FromMilliseconds(30), TimeSpan.FromSeconds(1));
+                TestHarness.True(solo is not null, "单文件调用应原样返回而不是当成后来者");
+                TestHarness.Equal(1, solo!.Count, "单文件调用应只含自己");
+
+                // 合批后真的只产出一个包，名字取所在文件夹名
+                var folderName = new DirectoryInfo(dir).Name;
+                var expected = Path.Combine(dir, folderName + ".zip");
+                if (File.Exists(expected)) File.Delete(expected);
+                ArchiveEngineRouter.CreateQuickZip(leaderResult, null, null, CancellationToken.None);
+                TestHarness.True(File.Exists(expected),
+                    $"多选压缩应产出「{folderName}.zip」（按所在文件夹命名），而不是每个文件一个包");
+                TestHarness.Equal(1, Directory.GetFiles(dir, "*.zip").Length, "一次多选只应留下一个包");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("ZZZIP_DATA_DIR", oldDataDir);
+            }
+        });
+
         t.Run("7-Zip 内核：固实压缩（多小文件，体积应优势明显）", () =>
         {
             if (!has7z) TestHarness.Skip("本机未找到 7z.exe");
