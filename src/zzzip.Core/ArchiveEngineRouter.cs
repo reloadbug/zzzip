@@ -90,7 +90,9 @@ public static class ArchiveEngineRouter
                                           IConflictResolver? conflicts = null, string? password = null)
     {
         var parent = Path.GetDirectoryName(Path.GetFullPath(archivePath)) ?? "";
-        var target = Path.Combine(parent, Path.GetFileNameWithoutExtension(archivePath));
+        // 分卷包用组名当文件夹名：StellarBlade.part01.rar → StellarBlade，而不是
+        // StellarBlade.part01 这种带分卷号的怪名字。
+        var target = Path.Combine(parent, MultiVolume.GroupName(archivePath));
         Directory.CreateDirectory(target);
         Extract(archivePath, target, new ArchiveOptions { Password = password }, null, progress, ct, conflicts);
     }

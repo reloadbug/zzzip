@@ -70,7 +70,7 @@ public sealed class ExtractDialog : Window
         if (_archives.Count == 0) return Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         var first = _archives[0];
         var parent = Path.GetDirectoryName(Path.GetFullPath(first)) ?? string.Empty;
-        return Path.Combine(parent, Path.GetFileNameWithoutExtension(first));
+        return Path.Combine(parent, MultiVolume.GroupName(first));
     }
 
     private UIElement BuildPathRow()
@@ -176,8 +176,9 @@ public sealed class ExtractDialog : Window
             foreach (var a in archives)
             {
                 Directory.CreateDirectory(dest);
+                // 分卷包用组名当子目录名：StellarBlade.part01.rar → StellarBlade
                 var sub = archives.Count > 1
-                    ? Path.Combine(dest, Path.GetFileNameWithoutExtension(a))
+                    ? Path.Combine(dest, MultiVolume.GroupName(a))
                     : dest;
                 Directory.CreateDirectory(sub);
 

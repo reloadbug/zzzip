@@ -8,6 +8,8 @@
   `dist/` 里**只保留最新一版**，脚本打包前会清掉历史 zip。
 - 脚本末尾会把同一份覆盖安装到本机 `D:\Program Files\zzzip`（可用 `ZZZIP_INSTALL_DIR` 改）。
   **本机长期运行的就是这一份**，右键菜单的动词命令指向它，所以以后再打不用重新注册菜单。
+- 脚本还会往 `D:\Program Files` **根目录**再放一份 `zzzip.exe`（连同 7z 引擎），
+  替换上一版（路径可用 `ZZZIP_ROOT_DEPLOY_DIR` 改）。用户要求「每次更新都这样做」。
 - 版本号只在 `src/zzzip.App/zzzip.App.csproj` 的 `<Version>` 里改。
 - **每次完成一个可交付的改动，提交后直接 `git push origin main`（用户已授权，不必再问）。**
 

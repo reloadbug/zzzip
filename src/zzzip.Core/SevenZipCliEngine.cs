@@ -18,7 +18,9 @@ namespace zzzip.Core;
 /// </summary>
 public sealed class SevenZipCliEngine : IArchiveEngine
 {
-    private static readonly Regex PercentRx = new(@"^\s*(\d{1,3})\s*%", RegexOptions.Compiled);
+    private static readonly Regex PercentRx = new(
+        @"^\s*(?<pct>\d{1,3})\s*%(?:\s+(?<done>\d+))?(?:\s*-\s*(?<name>.+))?$",
+        RegexOptions.Compiled);
 
     private static string? _cachedExe;
     private static bool _probed;
@@ -113,9 +115,12 @@ public sealed class SevenZipCliEngine : IArchiveEngine
     {
         if (!File.Exists(archivePath)) throw new FileNotFoundException("压缩包不存在", archivePath);
 
+        // 分卷包必须从第一卷喂给 7z：喂 part02 会报「Headers Error」。
+        var realArchive = MultiVolume.FirstVolume(archivePath);
+
         var args = new List<string> { "l", "-slt", "-sccUTF-8", "-y" };
         if (!string.IsNullOrEmpty(password)) args.Add("-p" + password);
-        args.Add(archivePath);
+        args.Add(realArchive);
 
         var code = Run(args, null, out var err);
         if (code != 0) throw Failure(err, _stdout.ToString(), archivePath, password);
@@ -135,6 +140,7 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         var wanted = entryPredicate is null ? all : all.Where(entryPredicate).ToList();
         var partial = entryPredicate is not null && wanted.Count < all.Count;
         long total = wanted.Where(e => !e.IsDirectory).Sum(e => e.Size);
+        int fileCount = wanted.Count(e => !e.IsDirectory);
 
         // ---- 1. 同名文件预检 ------------------------------------------------
         // 7z 一次调用解一整包，中途没法插进去问用户，所以只能先把冲突全找出来、
@@ -159,18 +165,17 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         // 有冲突时用 -aos：盘上已存在的文件会被整体跳过，正好把随后要单独处理的那批留下。
         // 没有冲突时沿用选项里的策略，与 1.0.3 以前的行为完全一致。
         var baseMode = hits.Count == 0 && options.OverwriteExisting ? "-aoa" : "-aos";
-        var fileCount = wanted.Count(e => !e.IsDirectory);
         var everythingConflicts = hits.Count > 0 && hits.Count == fileCount;
 
         if (!everythingConflicts)
         {
             var names = partial ? wanted.Select(e => e.RawName).ToList() : null;
-            ExtractInBatches(archivePath, destinationDir, options, names, baseMode, progress, total, ct);
+            ExtractInBatches(archivePath, destinationDir, options, names, baseMode, progress, total, fileCount, ct);
         }
 
         // ---- 3. 第二趟：用户选「覆盖」的那批，单独用 -aoa 覆盖写入 -----------
         if (toOverwrite.Count > 0)
-            ExtractInBatches(archivePath, destinationDir, options, toOverwrite, "-aoa", null, 0, ct);
+            ExtractInBatches(archivePath, destinationDir, options, toOverwrite, "-aoa", null, 0, 0, ct);
 
         // ---- 4. 第三趟：用户选「重命名」的那批 -------------------------------
         if (toRename.Count > 0)
@@ -195,7 +200,7 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         try
         {
             ExtractInBatches(archivePath, staging, options,
-                             hits.Select(h => h.Entry.RawName).ToList(), "-aoa", null, 0, ct);
+                             hits.Select(h => h.Entry.RawName).ToList(), "-aoa", null, 0, 0, ct);
 
             foreach (var hit in hits)
             {
@@ -217,12 +222,13 @@ public sealed class SevenZipCliEngine : IArchiveEngine
     /// <summary>按批调 7z。条目名太多时会撞上命令行长度上限，所以切开跑。</summary>
     private void ExtractInBatches(string archivePath, string outDir, ArchiveOptions options,
                                   IReadOnlyList<string>? entryNames, string mode,
-                                  IProgress<ArchiveProgress>? progress, long total, CancellationToken ct)
+                                  IProgress<ArchiveProgress>? progress, long total, int fileCount,
+                                  CancellationToken ct)
     {
         // names 为 null = 整包解压，此时按铁律不传任何条目名
         if (entryNames is null)
         {
-            ExtractPass(archivePath, outDir, options, null, mode, progress, total, ct);
+            ExtractPass(archivePath, outDir, options, null, mode, progress, total, fileCount, ct);
             return;
         }
 
@@ -231,14 +237,15 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         {
             // 只有一批时才把进度接出去：多批时百分比会一次次归零，反而像卡住了
             ExtractPass(archivePath, outDir, options, batches[i], mode,
-                        batches.Count == 1 ? progress : null, total, ct);
+                        batches.Count == 1 ? progress : null, total, fileCount, ct);
         }
     }
 
     /// <summary>调一次 <c>7z x</c>。</summary>
     private void ExtractPass(string archivePath, string outDir, ArchiveOptions options,
                              IReadOnlyList<string>? entryNames, string mode,
-                             IProgress<ArchiveProgress>? progress, long total, CancellationToken ct)
+                             IProgress<ArchiveProgress>? progress, long total, int fileCount,
+                             CancellationToken ct)
     {
         var args = new List<string> { "x", "-y", "-sccUTF-8", "-bsp1", "-o" + outDir };
         if (!string.IsNullOrEmpty(options.Password)) args.Add("-p" + options.Password);
@@ -248,13 +255,14 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         // 顺序反了的话，7z 会把第一个条目名当作归档名去找，报「系统找不到指定的文件」
         // 并返回 2。包内带目录条目时必现（例如 ~modsdd/BlueprintLoader/x.pak），
         // 表现为「解压到当前文件夹」直接失败。
-        args.Add(archivePath);
+        // 分卷包必须从第一卷开始喂：后续卷 7z 会自己在同目录里找。
+        args.Add(MultiVolume.FirstVolume(archivePath));
 
         // 全部解压时不传任何条目名 —— 7z 默认就是全解，多传只会被包内名字的写法差异坑到。
         // 只有「部分选择」时才逐个指定，避免动到用户没勾的条目。
         if (entryNames is not null) args.AddRange(entryNames);
 
-        var code = Run(args, MakeProgressLineHandler(progress, total), out var err, ct);
+        var code = Run(args, MakeProgressLineHandler(progress, total, fileCount), out var err, ct);
         if (code != 0) throw Failure(err, _stdout.ToString(), archivePath, options.Password);
     }
 
@@ -328,7 +336,7 @@ public sealed class SevenZipCliEngine : IArchiveEngine
     {
         var args = new List<string> { "t", "-y", "-sccUTF-8", "-bsp1" };
         if (!string.IsNullOrEmpty(password)) args.Add("-p" + password);
-        args.Add(archivePath);
+        args.Add(MultiVolume.FirstVolume(archivePath));
 
         var code = Run(args, MakeProgressLineHandler(progress, 0), out var err, ct);
         if (code == 0) return true;
@@ -444,18 +452,42 @@ public sealed class SevenZipCliEngine : IArchiveEngine
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var d) ? d : default;
     }
 
-    /// <summary>把 `-bsp1` 的百分比行翻译成 ArchiveProgress 回调。</summary>
-    private static Action<string>? MakeProgressLineHandler(IProgress<ArchiveProgress>? progress, long total)
+    /// <summary>
+    /// 把 `-bsp1` 的百分比行翻译成 ArchiveProgress 回调。
+    ///
+    /// 7z 的进度是「用回车覆盖同一行」输出的，形如 <c> 87% 35 - f5.bin</c>：
+    /// 百分比、已处理的文件数、当前文件名都在一行里。所以这里既按整行匹配，
+    /// 也先把 \r 切开的碎片拆出来逐个试 —— 否则覆盖行会粘成一坨，百分比永远匹配不上。
+    /// </summary>
+    private static Action<string>? MakeProgressLineHandler(IProgress<ArchiveProgress>? progress, long total, int fileCount = 0)
     {
         if (progress is null) return null;
-        return line =>
+        return chunk =>
         {
-            var m = PercentRx.Match(line);
-            if (!m.Success) return;
-            if (!int.TryParse(m.Groups[1].Value, out var pct)) return;
-            pct = Math.Clamp(pct, 0, 100);
-            var doneBytes = total <= 0 ? 0 : (long)(total * pct / 100.0);
-            progress.Report(new ArchiveProgress(line.Trim(), total, doneBytes, pct, pct));
+            foreach (var fragment in chunk.Split('\r'))
+            {
+                var line = fragment.Trim();
+                if (line.Length == 0) continue;
+
+                var m = PercentRx.Match(line);
+                if (!m.Success) continue;
+
+                if (!int.TryParse(m.Groups["pct"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pct))
+                    continue;
+                pct = Math.Clamp(pct, 0, 100);
+
+                // 7z 给的「已处理文件数」在前面（形如 35），拿不到就退回按百分比估算
+                int doneFiles = pct;
+                if (int.TryParse(m.Groups["done"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var d) && d >= 0)
+                    doneFiles = d;
+
+                int totalFiles = fileCount > 0 ? fileCount : doneFiles;
+                if (totalFiles < doneFiles) totalFiles = doneFiles;
+
+                var current = m.Groups["name"].Success ? m.Groups["name"].Value.Trim() : line;
+                var doneBytes = total <= 0 ? 0 : (long)(total * pct / 100.0);
+                progress.Report(new ArchiveProgress(current, total, doneBytes, totalFiles, doneFiles));
+            }
         };
     }
 
@@ -477,12 +509,6 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         _stdout.Clear();
 
         using var proc = new Process { StartInfo = psi };
-        proc.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is null) return;
-            _stdout.AppendLine(e.Data);
-            onLine?.Invoke(e.Data);
-        };
         proc.ErrorDataReceived += (_, e) => { if (e.Data is not null) err.AppendLine(e.Data); };
 
         try
@@ -500,8 +526,40 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         // 表现为「解压加密包时程序卡死」。关闭 stdin 后 7z 读到 EOF 会直接报错返回。
         try { proc.StandardInput.Close(); } catch { /* 已关闭或无法关闭 */ }
 
-        proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
+
+        // stdout 必须**按字符流**读，不能按行读。
+        // 7z 的进度行是用回车（\r）反复覆盖同一行输出的，典型形如「 47% 19 - f5.bin」，
+        // 后面没有换行符。按行读会等到下一个 \n 才吐出，得到的还是被回车粘成一坨的残行，
+        // 正则永远匹配不上 —— 这正是「解压时看不到进度」的根因。
+        var stdoutTask = Task.Run(async () =>
+        {
+            var buffer = new char[512];
+            var pending = new StringBuilder();
+            var reader = proc.StandardOutput;
+
+            while (true)
+            {
+                int read;
+                try { read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false); }
+                catch { break; }
+                if (read <= 0) break;
+
+                _stdout.Append(buffer, 0, read);
+
+                for (var i = 0; i < read; i++)
+                {
+                    var ch = buffer[i];
+                    // 回车和换行都算片段边界：进度行以 \r 覆盖，日志行以 \n 结束。
+                    if (ch == '\r' || ch == '\n')
+                        FlushProgressFragment(pending, onLine);
+                    else
+                        pending.Append(ch);
+                }
+            }
+
+            FlushProgressFragment(pending, onLine);
+        });
 
         while (!proc.WaitForExit(200))
         {
@@ -513,8 +571,23 @@ public sealed class SevenZipCliEngine : IArchiveEngine
         }
 
         proc.WaitForExit();
+        try { stdoutTask.Wait(TimeSpan.FromSeconds(2)); } catch { /* 读取尾巴失败不影响退出码 */ }
         errorText = err.ToString();
         return proc.ExitCode;
+    }
+
+    /// <summary>
+    /// 把一段以回车分隔的进度碎片交给回调。
+    /// 碎片里可能混着普通输出（7z 的日志行），所以空白行直接丢掉。
+    /// </summary>
+    private static void FlushProgressFragment(StringBuilder pending, Action<string>? onLine)
+    {
+        if (pending.Length == 0) return;
+        var text = pending.ToString();
+        pending.Clear();
+        if (text.Length == 0) return;
+        if (text.Trim().Length == 0) return;
+        onLine?.Invoke(text);
     }
 
     /// <summary>

@@ -171,7 +171,7 @@ public sealed class ContextMenuRegistrar
         var items = Pick(settings.Archive, settings.Cascade);
         if (items.Count == 0) return;
 
-        foreach (var ext in FormatRegistry.AllExtNames())
+        foreach (var ext in AllMenuExtensionNames())
         {
             var hosts = new[] { "." + ext, SystemFileAssociationClass(ext) };
             foreach (var host in hosts)
@@ -186,6 +186,18 @@ public sealed class ContextMenuRegistrar
         if (settings.Archive.Submenu)
             WriteChildren(ArchiveSectionClass, items, expandMore: false);
     }
+
+    /// <summary>
+    /// 需要挂解压动词的扩展名集合：内置格式的全部扩展名 + 分卷文件的后缀名
+    /// （<c>.001</c>、<c>.z01</c>、<c>.r00</c> …）。
+    /// 分卷文件 <c>名字.7z.001</c> 的扩展名是 <c>.001</c>，不在格式列表里，
+    /// 不单独注册的话，用户在分卷文件上右键根本看不到「解压到…」这一项。
+    /// </summary>
+    private static string[] AllMenuExtensionNames() =>
+        FormatRegistry.AllExtNames()
+            .Concat(MultiVolume.VolumeExtensionNames())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
     /// <summary>按设置挑出要写的项：层叠模式下只剩第一个可见项。</summary>
     private static List<MenuItemOption> Pick(MenuSectionSettings section, bool cascade)
@@ -358,7 +370,7 @@ public sealed class ContextMenuRegistrar
         foreach (var host in HostClasses)
             DeleteVerbSubKeys($@"{ClassesRoot}\{host}\shell");
 
-        foreach (var ext in FormatRegistry.AllExtNames())
+        foreach (var ext in AllMenuExtensionNames())
         {
             DeleteVerbSubKeys($@"{ClassesRoot}\.{ext}\shell");
             // 第二个挂载点（见 RegisterArchiveVerbs）：不删的话，用户取消勾选后
@@ -377,7 +389,7 @@ public sealed class ContextMenuRegistrar
         foreach (var host in HostClasses)
             TryDelete($@"{ClassesRoot}\{host}\shellex\ContextMenuHandlers\zzzip");
 
-        foreach (var ext in FormatRegistry.AllExtNames())
+        foreach (var ext in AllMenuExtensionNames())
             TryDelete($@"{ClassesRoot}\.{ext}\shellex\ContextMenuHandlers\zzzip");
 
         // 3) 1.0 版把 verb 根写成了 HKCU\.zzzip.<guid>（漏了 Software\Classes 前缀）

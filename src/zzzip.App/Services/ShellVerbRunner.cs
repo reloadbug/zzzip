@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Windows;
+using System.Windows.Threading;
 using zzzip.App.Views;
 using zzzip.Core;
 using zzzip.ShellReg;
@@ -13,7 +15,8 @@ public static class ShellVerbRunner
     {
         var targets = cmd.Targets;
         var files = targets.Where(File.Exists).ToList();
-        var archives = targets.Where(FormatRegistry.IsArchive).ToList();
+        // 分卷包：一组只解一次（7-Zip 只接受第一卷），所以先把选中的分卷归拢。
+        var archives = MultiVolume.Collapse(targets.Where(FormatRegistry.IsArchive));
 
         // --silent 是给自动化与计划任务用的，承诺「绝不弹窗阻塞」。
         // 同名文件询问是新增的阻塞点，所以静默模式下干脆不给询问通道 ——
@@ -65,16 +68,25 @@ public static class ShellVerbRunner
             // 右键菜单触发的解压同样要问同名文件：以前这里是静默跳过的，
             // 用户既不知道跳过了什么，也没机会选覆盖。
             // 加密包也不再直接报错：缺密码/密码错就弹密码框重试（--silent 下不弹，照旧报错）。
+            // 右键解压现在也有进度条了（以前整个过程静默，用户只能干等）。
             case ContextMenuRegistrar.Verbs.ExtractToOwn:
                 foreach (var a in archives)
                     RunExtract(a, cmd.Silent,
-                        password => ArchiveEngineRouter.ExtractToOwnFolder(a, null, CancellationToken.None, Prompts(), password));
+                        (password, progress, ct) =>
+                        {
+                            ArchiveEngineRouter.ExtractToOwnFolder(a, progress, ct, Prompts(), password);
+                            return true;
+                        });
                 break;
 
             case ContextMenuRegistrar.Verbs.ExtractHere:
                 foreach (var a in archives)
                     RunExtract(a, cmd.Silent,
-                        password => ArchiveEngineRouter.ExtractToHere(a, null, CancellationToken.None, Prompts(), password));
+                        (password, progress, ct) =>
+                        {
+                            ArchiveEngineRouter.ExtractToHere(a, progress, ct, Prompts(), password);
+                            return true;
+                        });
                 break;
 
             case ContextMenuRegistrar.Verbs.ExtractTo:
@@ -118,15 +130,83 @@ public static class ShellVerbRunner
     /// <summary>
     /// 跑一次右键解压。加密包缺密码或密码错会弹密码框重试；
     /// --silent（自动化 / 计划任务）下不弹任何东西，让异常照旧走到 Program 的 stderr + 退出码。
+    ///
+    /// 非静默时弹一个进度窗口：以前右键解压全程静默，用户盯着不动的资源管理器
+    /// 根本不知道程序还在不在干活。现在百分比、当前文件、取消按钮都有。
     /// </summary>
-    private static void RunExtract(string archivePath, bool silent, Action<string?> extract)
+    private static void RunExtract(string archivePath, bool silent,
+                                   Func<string?, IProgress<ArchiveProgress>?, CancellationToken, bool> extract)
     {
         if (silent)
         {
-            extract(null);
+            extract(null, null, CancellationToken.None);
             return;
         }
 
-        PasswordPrompt.Run(archivePath, password => { extract(password); return true; });
+        // 右键模式（--verb=...）下进程里没有 Application 实例，
+        // 但入口是 [STAThread] 主线程 —— 建一个 Application 只是为了拿到 Dispatcher：
+        // 进度更新与密码框都要经过它回到 UI 线程。
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var dispatcher = app.Dispatcher;
+
+        var cts = new CancellationTokenSource();
+        var window = new ExtractProgressWindow(Path.GetFileName(archivePath), cts);
+
+        window.Show();
+        try
+        {
+            var progress = new UiProgress(window.UpdateProgress);
+
+            // 解压放到后台线程：主线程必须继续泵消息，窗口才能刷新。
+            var task = Task.Run(() => PasswordPrompt.Run(archivePath, password =>
+            {
+                window.SetMessage("正在解压...");
+                extract(password, progress, cts.Token);
+                return true;
+            }));
+
+            PumpUntilDone(dispatcher, task, window, cts);
+        }
+        finally
+        {
+            window.Close();
+            cts.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 主线程泵消息直到后台任务结束。窗口的进度更新、密码框都靠这条消息循环活着。
+    /// </summary>
+    private static void PumpUntilDone(Dispatcher dispatcher, Task task, ExtractProgressWindow window,
+                                      CancellationTokenSource cts)
+    {
+        if (task.IsCompleted)
+        {
+            task.GetAwaiter().GetResult();
+            return;
+        }
+
+        var frame = new DispatcherFrame();
+
+        var timer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(50),
+        };
+        timer.Tick += (_, _) =>
+        {
+            if (task.IsCompleted) frame.Continue = false;
+        };
+        timer.Start();
+
+        var registration = task.ContinueWith(_ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)),
+                                             TaskScheduler.Default);
+
+        Dispatcher.PushFrame(frame);
+
+        timer.Stop();
+        registration.Dispose();
+
+        // 任务里的异常在这里抛给调用方（Program 会按 silent/非 silent 分别处理）
+        task.GetAwaiter().GetResult();
     }
 }

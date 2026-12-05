@@ -93,6 +93,15 @@ public static class FormatRegistry
         if (string.IsNullOrWhiteSpace(pathOrExtension)) return null;
         var s = pathOrExtension.Trim();
 
+        // 分卷包：名字.7z.001 / 名字.part01.rar / 名字.z01 —— 真实格式看分卷后缀，
+        // 不能只看最后一个扩展名（.001 谁都不是压缩包）。
+        var volumeExt = MultiVolume.PeekExtension(s);
+        if (volumeExt is not null)
+        {
+            var vf = ByExtension.GetValueOrDefault(volumeExt);
+            if (vf is not null) return vf;
+        }
+
         string ext;
         if (s.Contains('\\') || s.Contains('/') || Path.IsPathRooted(s))
             ext = Path.GetExtension(s).ToLowerInvariant();          // 完整路径，如 C:\a\b.RAR
@@ -106,7 +115,14 @@ public static class FormatRegistry
         return ext.Length <= 1 ? null : ByExtension.GetValueOrDefault(ext);
     }
 
-    public static bool IsArchive(string path) => Resolve(path) is not null;
+    public static bool IsArchive(string path)
+    {
+        if (Resolve(path) is not null) return true;
+
+        // 只有数字后缀的老式分卷（名字.001）认不出真实类型，但 7-Zip 能认，
+        // 所以只要它是分卷文件就算压缩包。
+        return MultiVolume.IsVolumeFile(path);
+    }
 
     /// <summary>提取所有解压扩展名（不含点），用于写注册表 FileExts。</summary>
     public static string[] AllExtNames() =>

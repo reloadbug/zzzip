@@ -105,6 +105,23 @@ else
   echo "!! 安装目录 $INSTALL_DIR 不可写，跳过部署（可用 ZZZIP_INSTALL_DIR 指定其它路径）。"
 fi
 
+# 按用户要求：每次发版都往 D 盘 Program Files 的**根目录**再放一份，替换掉上一版。
+# 根目录那份是「散装版」：程序启动时先找同目录的 7z.exe，所以 7z 引擎也一并放过去，
+# 保证根目录这份的解压能力与绿色目录一致（否则只能解 ZIP）。
+ROOT_DEPLOY_DIR="${ZZZIP_ROOT_DEPLOY_DIR:-/d/Program Files}"
+if [[ -d "$ROOT_DEPLOY_DIR" ]]; then
+  if cp -f "$OUT/zzzip.exe" "$ROOT_DEPLOY_DIR/zzzip.exe" 2>/dev/null; then
+    for extra in 7z.exe 7z.sfx; do
+      [[ -f "$OUT/$extra" ]] && cp -f "$OUT/$extra" "$ROOT_DEPLOY_DIR/$extra" 2>/dev/null || true
+    done
+    echo ">> 已部署到根目录：$ROOT_DEPLOY_DIR/zzzip.exe（替换旧版本 v$VERSION）"
+  else
+    echo "!! 无法写入 $ROOT_DEPLOY_DIR/zzzip.exe（可能程序正在运行，退出后重跑）。"
+  fi
+else
+  echo "!! 根目录 $ROOT_DEPLOY_DIR 不存在，跳过根目录部署。"
+fi
+
 echo
 echo ">> 完成：$OUT"
 ls -lh "$OUT"

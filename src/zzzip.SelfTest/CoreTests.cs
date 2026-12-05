@@ -896,6 +896,113 @@ public static class CoreTests
             TestHarness.Equal(data.Length, roundtrip.Length, "往返后长度应一致");
             TestHarness.True(data.AsSpan().SequenceEqual(roundtrip), "往返后字节内容应完全一致");
         });
+
+        // ---------------------------------------------------------------
+        // 分卷包
+        // ---------------------------------------------------------------
+
+        t.Run("分卷包：认出组名、第一卷，并把同组多卷归拢成一个", () =>
+        {
+            var dir = Path.Combine(workDir, "mv");
+            Directory.CreateDirectory(dir);
+
+            // 新式 RAR 分卷：名字.part01.rar
+            var part1 = Path.Combine(dir, "StellarBlade.part01.rar");
+            var part2 = Path.Combine(dir, "StellarBlade.part02.rar");
+            File.WriteAllBytes(part1, [1, 2, 3]);
+            File.WriteAllBytes(part2, [4, 5, 6]);
+
+            var info = MultiVolume.Analyze(part2);
+            TestHarness.True(info is not null, "part02.rar 应被认成分卷");
+            TestHarness.Equal("StellarBlade", info!.GroupName, "组名应去掉分卷号");
+            TestHarness.Equal(part1, info.FirstVolumePath, "第一卷应是 part01");
+            TestHarness.Equal(2, info.Volumes.Count, "同组应认出 2 卷");
+
+            // 7-Zip 的 -v 分卷：名字.7z.001
+            var v1 = Path.Combine(dir, "pack.7z.001");
+            var v2 = Path.Combine(dir, "pack.7z.002");
+            File.WriteAllBytes(v1, [1]);
+            File.WriteAllBytes(v2, [2]);
+            var vinfo = MultiVolume.Analyze(v2);
+            TestHarness.True(vinfo is not null, "pack.7z.002 应被认成分卷");
+            TestHarness.Equal("pack", vinfo!.GroupName, "组名应去掉 .7z");
+            TestHarness.Equal(v1, vinfo.FirstVolumePath, "第一卷应是 .001");
+
+            // 老式分卷：名字.z01，第一卷是 名字.zip
+            var z01 = Path.Combine(dir, "old.z01");
+            var zip0 = Path.Combine(dir, "old.zip");
+            File.WriteAllBytes(z01, [1]);
+            File.WriteAllBytes(zip0, [2]);
+            var zinfo = MultiVolume.Analyze(z01);
+            TestHarness.True(zinfo is not null, "old.z01 应被认成分卷");
+            TestHarness.Equal(zip0, zinfo!.FirstVolumePath, "老式分卷的第一卷是 名字.zip");
+            TestHarness.Equal("old", zinfo.GroupName, "老式分卷组名应是 old");
+
+            // 归拢：同组多卷只留一个第一卷，普通文件原样保留
+            var plain = Path.Combine(dir, "plain.txt");
+            File.WriteAllText(plain, "x");
+            var collapsed = MultiVolume.Collapse([part1, part2, v1, v2, z01, plain]);
+            TestHarness.Equal(4, collapsed.Count, "归拢后应只剩 4 项（3 个分卷组各留一个第一卷 + 1 个普通文件）");
+            TestHarness.True(collapsed.Contains(part1), "归拢后应保留第一卷 part01");
+            TestHarness.True(collapsed.Contains(v1), "归拢后应保留第一卷 .001");
+            TestHarness.True(collapsed.Contains(plain), "普通文件应原样保留");
+
+            // 只有数字后缀的老式分卷也算压缩包
+            var p001 = Path.Combine(dir, "plain2.001");
+            File.WriteAllBytes(p001, [1]);
+            TestHarness.True(FormatRegistry.IsArchive(p001), "名字.001 应被当作压缩包");
+            TestHarness.True(FormatRegistry.IsArchive(part1), "分卷 rar 应被当作压缩包");
+        });
+
+        t.Run("分卷包：解压到同名文件夹时用组名做目录名", () =>
+        {
+            if (!has7z) TestHarness.Skip("本机未找到 7z.exe");
+
+            var dir = Path.Combine(workDir, "mv-target");
+            Directory.CreateDirectory(dir);
+
+            // 造一个真正的 7z 分卷包（名字.7z.001 / .002）
+            var src = Path.Combine(dir, "hello.txt");
+            File.WriteAllText(src, "hello multi volume");
+            var vol = Path.Combine(dir, "bundle.7z");
+            ArchiveEngineRouter.Create([src], vol,
+                new ArchiveOptions { Format = FormatRegistry.SevenZ, VolumeSizeMb = 1 },
+                null, CancellationToken.None);
+
+            var first = Path.Combine(dir, "bundle.7z.001");
+            TestHarness.True(File.Exists(first), "应生成 bundle.7z.001 第一卷");
+
+            var target = Path.Combine(dir, MultiVolume.GroupName(first));
+            ArchiveEngineRouter.ExtractToOwnFolder(first, null, CancellationToken.None);
+            TestHarness.True(Directory.Exists(target), "应解压出目录 bundle（组名）而不是 bundle.7z");
+            TestHarness.True(File.Exists(Path.Combine(target, "hello.txt")), "分卷内容应被完整解出");
+        });
+
+        t.Run("解压进度：内核会报出百分比与文件名（右键解压的进度条靠它）", () =>
+        {
+            if (!has7z) TestHarness.Skip("本机未找到 7z.exe");
+
+            var dir = Path.Combine(workDir, "progress");
+            Directory.CreateDirectory(dir);
+
+            for (var i = 0; i < 5; i++)
+                File.WriteAllBytes(Path.Combine(dir, "f" + i + ".bin"), RandomBytes(200 * 1024));
+
+            var zip = Path.Combine(dir, "p.zip");
+            ArchiveEngineRouter.Create([dir], zip, new ArchiveOptions { Format = FormatRegistry.Zip },
+                null, CancellationToken.None);
+
+            var reports = new List<ArchiveProgress>();
+            var recorder = new SyncProgress<ArchiveProgress>(reports.Add);
+
+            var dest = Path.Combine(dir, "out");
+            ArchiveEngineRouter.Extract(zip, dest, new ArchiveOptions { OverwriteExisting = true },
+                null, recorder, CancellationToken.None);
+
+            TestHarness.True(reports.Count > 0, "应至少报一次进度");
+            TestHarness.True(reports.Any(r => r.FilesTotal > 0), "进度里应带上文件总数");
+            TestHarness.True(reports.Any(r => r.CurrentFile.Length > 0), "进度里应带上当前文件名");
+        });
     }
 
     // ---------------------------------------------------------------
@@ -967,5 +1074,14 @@ public static class CoreTests
         var b = new byte[count];
         new Random(20261014).NextBytes(b);
         return b;
+    }
+
+    /// <summary>
+    /// 同步进度器：<see cref="Progress{T}"/> 会把回调扔到线程池，测试读完就断言会扑空，
+    /// 所以这里直接把回调当场执行。
+    /// </summary>
+    private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
+    {
+        public void Report(T value) => handler(value);
     }
 }
